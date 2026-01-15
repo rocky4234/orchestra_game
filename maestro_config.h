@@ -8,10 +8,12 @@
 // 键位映射
 #define MAESTRO_KEY_TAP     ' '
 #define MAESTRO_KEY_QUIT    'q'
-#define MAESTRO_KEY_TOGGLE_TRACK0 '1'
-#define MAESTRO_KEY_TOGGLE_TRACK1 '2'
-#define MAESTRO_KEY_TOGGLE_TRACK2 '3'
-#define MAESTRO_KEY_TOGGLE_TRACK3 '4'
+#define MAESTRO_KEY_LIST_TRACKS 'l'
+
+// 轨道选择/切换（A 侧联调工具）
+#define MAESTRO_KEY_PREV_TRACK '['
+#define MAESTRO_KEY_NEXT_TRACK ']'
+#define MAESTRO_KEY_TOGGLE_SELECTED 't'
 
 // BPM 估计参数
 #define MAESTRO_TAP_WINDOW 4

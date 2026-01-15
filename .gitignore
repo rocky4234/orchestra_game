@@ -1,0 +1,6 @@
+maestro
+*.o
+*.a
+*.so
+*.dylib
+*.exe
