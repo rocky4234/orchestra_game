@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 #include <termios.h>
 #include <unistd.h>
 #include <sys/time.h>
@@ -17,6 +18,7 @@ static volatile int g_running = 1;
 typedef struct {
   double bpm;
   double last_real_tap_ms;
+  double beat_anchor_ms;
   double intervals[MAESTRO_TAP_WINDOW];
   int count;
   int idx;
@@ -70,11 +72,17 @@ static void handle_sigint(int signo) {
   g_running = 0;
 }
 
-static void apply_event(maestro_audio_t *audio, const midi_event_t *ev) {
+static void apply_event(maestro_audio_t *audio, const midi_event_t *ev, double vel_scale) {
   switch (ev->type) {
-    case MIDI_EV_NOTE_ON:
-      maestro_audio_noteon(audio, ev->channel, ev->data1, ev->data2);
+    case MIDI_EV_NOTE_ON: {
+      if (vel_scale < 0.1) vel_scale = 0.1;
+      if (vel_scale > 2.0) vel_scale = 2.0;
+      int vel = (int)lround(ev->data2 * vel_scale);
+      if (vel > 127) vel = 127;
+      if (vel < 1) vel = 1;
+      maestro_audio_noteon(audio, ev->channel, ev->data1, vel);
       break;
+    }
     case MIDI_EV_NOTE_OFF:
       maestro_audio_noteoff(audio, ev->channel, ev->data1);
       break;
@@ -89,10 +97,57 @@ static void apply_event(maestro_audio_t *audio, const midi_event_t *ev) {
   }
 }
 
+static const char *judge_tap(tap_state_t *ts, double now, double *err_ms) {
+  if (ts->bpm <= 0.0) {
+    ts->beat_anchor_ms = now;
+    if (err_ms) *err_ms = 0.0;
+    return "Init";
+  }
+  double beat_ms = 60000.0 / ts->bpm;
+  if (ts->beat_anchor_ms <= 0.0) ts->beat_anchor_ms = now;
+  double elapsed = now - ts->beat_anchor_ms;
+  double beats = elapsed / beat_ms;
+  double nearest = floor(beats + 0.5);
+  double target = ts->beat_anchor_ms + nearest * beat_ms;
+  double err = now - target;
+  if (err_ms) *err_ms = err;
+
+  double abs_err = fabs(err);
+  if (abs_err <= MAESTRO_PERFECT_MS) return "Perfect";
+  if (abs_err <= MAESTRO_GREAT_MS) return "Great";
+
+  // 误差过大时重置节拍基准
+  ts->beat_anchor_ms = now;
+  return "Miss";
+}
+
+static int update_bar(int bar, const char *judge) {
+  if (strcmp(judge, "Perfect") == 0) bar += MAESTRO_BAR_GAIN_PERF;
+  else if (strcmp(judge, "Great") == 0) bar += MAESTRO_BAR_GAIN_GREAT;
+  else if (strcmp(judge, "Miss") == 0) bar -= MAESTRO_BAR_LOSS_MISS;
+  if (bar < 0) bar = 0;
+  if (bar > MAESTRO_BAR_MAX) bar = MAESTRO_BAR_MAX;
+  return bar;
+}
+
+static void render_bar(int bar, char *out, size_t out_sz) {
+  int total = 10;
+  int filled = (bar * total) / MAESTRO_BAR_MAX;
+  if (filled < 0) filled = 0;
+  if (filled > total) filled = total;
+  size_t idx = 0;
+  out[idx++] = '[';
+  for (int i = 0; i < total; i++) out[idx++] = (i < filled) ? '#' : '-';
+  out[idx++] = ']';
+  out[idx] = '\0';
+  (void)out_sz;
+}
+
 static void toggle_track(uint8_t *track_enabled,
                          uint16_t *track_channels,
                          uint16_t ntrks,
                          uint16_t track,
+                         const char *name,
                          maestro_audio_t *audio) {
   if (track >= ntrks) return;
   if (!track_channels) return;
@@ -104,7 +159,41 @@ static void toggle_track(uint8_t *track_enabled,
       }
     }
   }
-  printf("\nTrack %u %s\n", track, track_enabled[track] ? "ON" : "OFF");
+  printf("\n%s (track %u) %s\n", name, track, track_enabled[track] ? "ON" : "OFF");
+}
+
+static int handle_instrument_key(char c,
+                                 uint8_t *track_enabled,
+                                 uint16_t *track_channels,
+                                 uint16_t ntrks,
+                                 maestro_audio_t *audio) {
+  for (int i = 0; i < MAESTRO_MAX_INSTRUMENTS; i++) {
+    if (MAESTRO_INSTRUMENTS[i].key == c) {
+      toggle_track(track_enabled,
+                   track_channels,
+                   ntrks,
+                   MAESTRO_INSTRUMENTS[i].track,
+                   MAESTRO_INSTRUMENTS[i].name,
+                   audio);
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static void render_instruments(uint8_t *track_enabled,
+                               uint16_t ntrks,
+                               char *out,
+                               size_t out_sz) {
+  size_t used = 0;
+  for (int i = 0; i < MAESTRO_MAX_INSTRUMENTS; i++) {
+    uint16_t tr = MAESTRO_INSTRUMENTS[i].track;
+    const char *name = MAESTRO_INSTRUMENTS[i].name;
+    const char *state = (tr < ntrks && track_enabled[tr]) ? "ON" : "OFF";
+    int n = snprintf(out + used, out_sz - used, "%s:%s ", name, state);
+    if (n < 0 || (size_t)n >= out_sz - used) break;
+    used += (size_t)n;
+  }
 }
 
 static void print_tracks(const midi_song_t *song, const uint8_t *track_enabled) {
@@ -175,13 +264,22 @@ int main(int argc, char **argv) {
   double last_ms = now_ms();
   double tick_acc = 0.0;
   double last_print = 0.0;
-  uint16_t selected_track = 0;
+  int bar = 0;
+  double crescendo_until_ms = 0.0;
+  const char *last_judge = "Init";
+  char bar_buf[16];
 
-  printf("Maestro (A-side Practice Player)\n");
+  printf("Maestro (Practice Prototype)\n");
   printf("MIDI: %s  PPQN:%u  TimeSig:%u/%u  Tracks:%u\n",
          MAESTRO_MIDI_PATH, song.ppqn, song.ts_num, song.ts_den, song.ntrks);
-  printf("SPACE: tap BPM   [ / ]: select track   t: toggle selected   l: list tracks   q: quit\n");
-  print_tracks(&song, track_enabled);
+  printf("SPACE: tap BPM  l: list tracks  q: quit\n");
+  printf("Instrument keys:\n");
+  for (int i = 0; i < MAESTRO_MAX_INSTRUMENTS; i++) {
+    printf("  %c -> %s (track %u)\n",
+           MAESTRO_INSTRUMENTS[i].key,
+           MAESTRO_INSTRUMENTS[i].name,
+           MAESTRO_INSTRUMENTS[i].track);
+  }
 
   while (g_running) {
     double t = now_ms();
@@ -191,11 +289,12 @@ int main(int argc, char **argv) {
     double tick_ms = 60000.0 / (tap.bpm * song.ppqn);
     tick_acc += delta / tick_ms;
     uint32_t tick_now = (uint32_t)tick_acc;
+    double vel_scale = (t <= crescendo_until_ms) ? 1.4 : 1.0;
 
     while (next_ev < song.count && song.events[next_ev].tick <= tick_now) {
       const midi_event_t *ev = &song.events[next_ev];
       if (track_enabled[ev->track]) {
-        apply_event(audio, ev);
+        apply_event(audio, ev, vel_scale);
       }
       next_ev++;
     }
@@ -203,17 +302,25 @@ int main(int argc, char **argv) {
     if (stdin_has_data()) {
       char c = (char)getchar();
       if (c == MAESTRO_KEY_TAP) {
+        double before = tap.bpm;
+        double err_ms = 0.0;
+        last_judge = judge_tap(&tap, t, &err_ms);
         update_bpm_from_tap(&tap, t);
-        printf("\rBPM: %.1f  Sel:T%u    ", tap.bpm, selected_track);
+        bar = update_bar(bar, last_judge);
+        if (strcmp(last_judge, "Miss") == 0) {
+          maestro_audio_play_miss(audio);
+        }
+        if (bar >= MAESTRO_BAR_MAX) {
+          // 触发华彩：下一段时间提升力度
+          crescendo_until_ms = t + MAESTRO_CRESCENDO_MS;
+          bar = 0;
+          printf("\n[CRESCENDO]\n");
+        }
+        if (tap.bpm > before) printf("\rBPM: %.1f [%s]   ", tap.bpm, last_judge);
+        else printf("\rBPM: %.1f [%s] ", tap.bpm, last_judge);
         fflush(stdout);
-      } else if (c == MAESTRO_KEY_PREV_TRACK) {
-        if (song.ntrks) selected_track = (uint16_t)((selected_track + song.ntrks - 1) % song.ntrks);
-        printf("\nSelected track: T%u\n", selected_track);
-      } else if (c == MAESTRO_KEY_NEXT_TRACK) {
-        if (song.ntrks) selected_track = (uint16_t)((selected_track + 1) % song.ntrks);
-        printf("\nSelected track: T%u\n", selected_track);
-      } else if (c == MAESTRO_KEY_TOGGLE_SELECTED) {
-        toggle_track(track_enabled, track_channels, song.ntrks, selected_track, audio);
+      } else if (handle_instrument_key(c, track_enabled, track_channels, song.ntrks, audio)) {
+        // handled
       } else if (c == MAESTRO_KEY_LIST_TRACKS) {
         print_tracks(&song, track_enabled);
       } else if (c == MAESTRO_KEY_QUIT) {
@@ -223,11 +330,12 @@ int main(int argc, char **argv) {
 
     if (t - last_print >= MAESTRO_PRINT_INTERVAL_MS) {
       last_print = t;
-      printf("\rBPM: %.1f  Tick:%u/%u  Sel:T%u    ",
-             tap.bpm,
-             (tick_now > last_tick ? last_tick : tick_now),
-             last_tick,
-             selected_track);
+      render_bar(bar, bar_buf, sizeof(bar_buf));
+      char inst_buf[256];
+      render_instruments(track_enabled, song.ntrks, inst_buf, sizeof(inst_buf));
+      printf("\rBPM: %.1f  Tick: %u/%u  Bar:%s  %s",
+             tap.bpm, (tick_now > last_tick ? last_tick : tick_now), last_tick,
+             bar_buf, inst_buf);
       fflush(stdout);
     }
 

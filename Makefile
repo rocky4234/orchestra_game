@@ -1,5 +1,6 @@
 CFLAGS ?= -O2 -Wall -Wextra
 LDFLAGS ?=
+LDFLAGS += -lm
 
 PKG_CONFIG := $(shell command -v pkg-config 2>/dev/null)
 ifeq ($(PKG_CONFIG),)
