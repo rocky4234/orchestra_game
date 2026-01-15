@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 // MIDI 与 SoundFont 路径
-#define MAESTRO_MIDI_PATH   "assets/demo.mid"
+#define MAESTRO_MIDI_PATH   "/mnt/d/xiazai/女武神的骑行.mid"
 #define MAESTRO_SF2_PATH    "/usr/share/sounds/sf2/FluidR3_GM.sf2"
 
 // 键位映射
@@ -22,20 +22,22 @@ typedef struct {
 } maestro_instrument_t;
 
 static const maestro_instrument_t MAESTRO_INSTRUMENTS[MAESTRO_MAX_INSTRUMENTS] = {
-  { "Violin1", '1', 0 },
-  { "Violin2", '2', 1 },
-  { "Viola",   '3', 2 },
-  { "Cello",   '4', 3 },
-  { "Bass",    '5', 4 },
-  { "Flute",   '6', 5 },
-  { "Oboe",    '7', 6 },
-  { "Clarinet",'8', 7 },
-  { "Bassoon", '9', 8 },
-  { "Horn",    '0', 9 },
-  { "Trumpet", 't', 10 },
-  { "Trombone",'y', 11 },
-  { "Tuba",    'u', 12 },
-  { "Timpani", 'i', 13 },
+  // 《女武神的骑行》当前 MIDI 只有 4 条乐器轨道（T1~T4），T0 为空
+  { "Violin1", 'v', 1 },
+  { "Violin2", 'b', 2 },
+  { "Viola",   'n', 3 },
+  { "Cello",   'm', 4 },
+  // 其余占位，后续可扩展
+  { "Bass",    '5', 5 },
+  { "Flute",   '6', 6 },
+  { "Oboe",    '7', 7 },
+  { "Clarinet",'8', 8 },
+  { "Bassoon", '9', 9 },
+  { "Horn",    '0', 10 },
+  { "Trumpet", 't', 11 },
+  { "Trombone",'y', 12 },
+  { "Tuba",    'u', 13 },
+  { "Timpani", 'i', 14 },
 };
 
 // BPM 估计参数
